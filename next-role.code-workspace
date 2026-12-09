@@ -1,0 +1,19 @@
+{
+	"folders": [
+		{
+			"path": "."
+		}
+	],
+	"settings": {
+		"python.defaultInterpreterPath": "${workspaceFolder}/backend/.venv/bin/python",
+		"python.terminal.activateEnvInCurrentTerminal": true,
+		"python.analysis.extraPaths": [
+			"${workspaceFolder}",
+			"${workspaceFolder}/backend"
+		],
+		"css.lint.unknownAtRules": "ignore",
+		"files.associations": {
+			"*.css": "tailwindcss"
+		}
+	}
+}
