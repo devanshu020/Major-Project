@@ -298,3 +298,43 @@ export async function writeAgentFile(args: {
   const next = { ...(stateFiles ?? {}), [file.sourceKey]: file.content };
   await client.threads.updateState(threadId, { values: { files: next } });
 }
+
+/**
+ * Delete a store-backed file by resolving its namespace + key and calling
+ * `client.store.deleteItem`.
+ */
+export async function deleteStoreFile(args: {
+  client: Client;
+  graphId: string | null | undefined;
+  sourceKey: string;
+}): Promise<void> {
+  const { client, graphId, sourceKey } = args;
+  const cfg = getAgentFileSources(graphId);
+  if (!cfg?.store) {
+    throw new Error("Store backend not configured for this agent");
+  }
+  const loc = resolveStoreLocation(cfg.store, sourceKey);
+  if (!loc) {
+    throw new Error(
+      `No matching store pathPrefix for ${sourceKey} (configured: ${cfg.store.pathPrefixes.join(", ")})`
+    );
+  }
+  await client.store.deleteItem(loc.namespace, loc.key);
+}
+
+/**
+ * Delete a state-backed file by removing its key from the thread's `files`
+ * state map and pushing the updated state.
+ */
+export async function deleteStateFileKey(args: {
+  client: Client;
+  threadId: string | null;
+  currentStateFiles: Record<string, unknown>;
+  keyToDelete: string;
+}): Promise<void> {
+  const { client, threadId, currentStateFiles, keyToDelete } = args;
+  if (!threadId) throw new Error("No threadId for state delete");
+  const next = { ...currentStateFiles };
+  delete next[keyToDelete];
+  await client.threads.updateState(threadId, { values: { files: next } });
+}

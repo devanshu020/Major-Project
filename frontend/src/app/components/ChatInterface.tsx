@@ -166,6 +166,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant }) => {
     messages,
     isLoading,
     isThreadLoading,
+    error,
     interrupts,
     sendMessage,
     stopStream,
@@ -477,7 +478,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant }) => {
     [approvals.unassignedApprovals, approvals.claimedKeySet]
   );
 
-  const isEmpty = !isThreadLoading && processedMessages.length === 0;
+  const isEmpty = !isThreadLoading && !isLoading && processedMessages.length === 0;
   const canSend = !submitDisabled && input.trim().length > 0;
 
   return (
@@ -618,6 +619,17 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant }) => {
             <div className="mb-2 flex items-center gap-2 px-2 text-xs text-secondary">
               <span className="size-1.5 rounded-full bg-warning" />
               Waiting for your review — approve, edit, or reject the pending command to continue.
+            </div>
+          )}
+          {!isLoading && Boolean(error) && (
+            <div className="mb-2 flex items-center justify-between rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+              <span>
+                {typeof error === "string"
+                  ? error
+                  : error instanceof Error
+                  ? error.message
+                  : "A model error occurred. Please try sending a message again."}
+              </span>
             </div>
           )}
           <div className="flex flex-col overflow-hidden rounded-[18px] border border-primary bg-surface-raised shadow-lg shadow-black/5 transition-colors focus-within:border-brand-strong focus-within:ring-2 focus-within:ring-brand-accent/30">

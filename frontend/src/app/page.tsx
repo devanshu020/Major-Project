@@ -18,6 +18,7 @@ import { FilePreviewProvider } from "@/providers/FilePreviewProvider";
 import { ChatInterface } from "@/app/components/ChatInterface";
 import { Workspace } from "@/app/components/Workspace";
 import { SessionGate } from "@/app/components/auth/SessionGate";
+import { clearPendingNewThreadFiles } from "@/app/utils/threadFiles";
 import { cn } from "@/lib/utils";
 
 interface HomePageInnerProps {
@@ -68,6 +69,11 @@ function HomePageInner({
     togglePin: toggleThreadsPin,
     onThreadSelected,
   } = useThreadsPanel();
+
+  const handleNewThread = useCallback(() => {
+    clearPendingNewThreadFiles();
+    setThreadId(null);
+  }, [setThreadId]);
 
   const handleThreadSelect = useCallback(
     (id: string) => {
@@ -157,7 +163,11 @@ function HomePageInner({
         onSave={handleSaveConfig}
         initialConfig={config}
       />
-      <ChatProvider activeAssistant={assistant} onHistoryRevalidate={() => mutateThreads?.()}>
+      <ChatProvider
+        key={activeAgentId}
+        activeAssistant={assistant}
+        onHistoryRevalidate={() => mutateThreads?.()}
+      >
         <FilePreviewProvider>
           <div className="flex h-screen flex-col bg-background text-foreground">
             <TopBar
@@ -166,7 +176,7 @@ function HomePageInner({
               threadsOpen={threadsOpen}
               onToggleThreads={toggleThreads}
               onOpenSettings={() => setConfigDialogOpen(true)}
-              onNewThread={() => setThreadId(null)}
+              onNewThread={handleNewThread}
               activeAgentId={activeAgentId}
               agentAvailability={agentAvailability}
               onSelectAgent={handleSelectAgent}

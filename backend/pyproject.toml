@@ -277,3 +277,11 @@ root = ["..", "."]
 exclude = [
   "server/"
 ]
+
+[tool.pyright]
+# Repo root first so repo-root-anchored `backend.*` imports resolve in Pylance/Pyright;
+# "." keeps server packages resolvable.
+extraPaths = ["..", "."]
+venvPath = "."
+venv = ".venv"
+

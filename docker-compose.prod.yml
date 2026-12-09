@@ -1,0 +1,201 @@
+volumes:
+  pg-data:
+    driver: local
+  seaweed-data:
+    driver: local
+  caddy-data:
+    driver: local
+  caddy-config:
+    driver: local
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      frontend:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+      args:
+        NEXT_PUBLIC_LANGGRAPH_DEPLOYMENT_URL: ${PUBLIC_ORIGIN:-http://localhost}/agent
+        NEXT_PUBLIC_LANGGRAPH_ASSISTANT_ID: ${NEXT_PUBLIC_LANGGRAPH_ASSISTANT_ID:-career_agent}
+        NEXT_PUBLIC_LANGSMITH_API_KEY: ${NEXT_PUBLIC_LANGSMITH_API_KEY:-}
+        NEXT_PUBLIC_AUTH_ENABLED: ${AUTH_ENABLED:-false}
+        NEXT_PUBLIC_AUTH_GOOGLE_ENABLED: ${AUTH_GOOGLE_ENABLED:-false}
+    image: next-role-frontend:prod
+    restart: unless-stopped
+    environment:
+      PORT: 3000
+      NEXT_PUBLIC_LANGGRAPH_DEPLOYMENT_URL: ${PUBLIC_ORIGIN:-http://localhost}/agent
+      NEXT_PUBLIC_LANGGRAPH_ASSISTANT_ID: ${NEXT_PUBLIC_LANGGRAPH_ASSISTANT_ID:-career_agent}
+      NEXT_PUBLIC_LANGSMITH_API_KEY: ${NEXT_PUBLIC_LANGSMITH_API_KEY:-}
+      NEXT_PUBLIC_AUTH_ENABLED: ${AUTH_ENABLED:-false}
+      NEXT_PUBLIC_AUTH_GOOGLE_ENABLED: ${AUTH_GOOGLE_ENABLED:-false}
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "node -e \"fetch('http://localhost:3000/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))\"",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  redis:
+    image: redis:8
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 1s
+      retries: 5
+
+  postgres:
+    image: pgvector/pgvector:pg18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pg-data:/var/lib/postgresql/18/docker
+      - ./backend/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      start_period: 10s
+      timeout: 2s
+      retries: 5
+      interval: 60s
+      start_interval: 1s
+
+  object-store:
+    image: chrislusf/seaweedfs:4.22
+    restart: unless-stopped
+    command: server -s3 -dir=/data -ip.bind=0.0.0.0
+    volumes:
+      - seaweed-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9333/cluster/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+      start_interval: 1s
+
+  object-store-init:
+    image: next-role-backend:prod
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: "no"
+    depends_on:
+      object-store:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        for i in $(seq 1 60); do
+        curl -sf -o /dev/null "http://object-store:8333/${OBJECT_STORE_BUCKET:-next-role-artifacts}" && exit 0;
+        curl -sf -X PUT -o /dev/null "http://object-store:8333/${OBJECT_STORE_BUCKET:-next-role-artifacts}" && exit 0;
+        sleep 1;
+        done;
+        echo "object-store bucket init failed" >&2; exit 1
+
+  core-server:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: next-role-backend:prod
+    restart: unless-stopped
+    command: ["python", "-m", "server.core_server"]
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    environment:
+      CORE_SERVER_BIND: 0.0.0.0:50052
+      CORE_SERVER_GO_FALLBACK: ""
+      CORE_SERVER_POSTGRES_URI: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+      CORE_SERVER_REDIS_URI: redis://redis:6379
+      LANGSERVE_GRAPHS: >-
+        {
+          "career_agent": "/deps/next-role/backend/agents/career_agent/agents.py:career_agent"
+        }
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import socket; socket.create_connection(('localhost', 50052), 2)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+      start_interval: 1s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: next-role-backend:prod
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      core-server:
+        condition: service_healthy
+      object-store:
+        condition: service_healthy
+      object-store-init:
+        condition: service_completed_successfully
+    environment:
+      REDIS_URI: redis://redis:6379
+      OBJECT_STORE_ENDPOINT: http://object-store:8333
+      CORS_ALLOW_ORIGINS: ${PUBLIC_ORIGIN:-*}
+      LANGGRAPH_HTTP: >-
+        {"app": "/deps/next-role/backend/agents/files_api.py:app",
+         "enable_custom_route_auth": true}
+      POSTGRES_URI: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      LANGGRAPH_RUNTIME_EDITION: postgres
+      LSD_GRPC_SERVER_ADDRESS: core-server:50052
+      MIGRATIONS_PATH: /deps/next-role/backend/storage/migrations
+      LANGSERVE_GRAPHS: >-
+        {
+          "career_agent": "/deps/next-role/backend/agents/career_agent/agents.py:career_agent"
+        }
+    env_file: .env
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/ok', timeout=5).status==200 else 1)",
+        ]
+      interval: 60s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+      start_interval: 2s

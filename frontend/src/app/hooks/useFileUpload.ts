@@ -16,7 +16,7 @@ import { useChatContext } from "@/providers/ChatProvider";
  * refreshes the merged file list.
  */
 export function useFileUpload() {
-  const { refreshFiles, appendUploadNote } = useChatContext();
+  const { refreshFiles, appendUploadNote, trackUploadedFiles } = useChatContext();
   const [uploading, setUploading] = useState(false);
 
   const uploadFiles = useCallback(
@@ -26,6 +26,8 @@ export function useFileUpload() {
       try {
         const res = await uploadAgentFiles({ files: picked, targetDir: CAREER_AGENT_UPLOAD_DIR });
         if (res.uploaded.length > 0) {
+          const uploadedPaths = res.uploaded.map((u) => u.path);
+          trackUploadedFiles?.(uploadedPaths);
           toast.success(
             `Uploaded ${res.uploaded.length} file${res.uploaded.length > 1 ? "s" : ""}`
           );
@@ -41,7 +43,7 @@ export function useFileUpload() {
         setUploading(false);
       }
     },
-    [appendUploadNote, refreshFiles, uploading]
+    [appendUploadNote, refreshFiles, trackUploadedFiles, uploading]
   );
 
   const onInputChange = useCallback(

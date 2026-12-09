@@ -1,0 +1,15 @@
+{$SITE_ADDRESS::80} {
+	encode zstd gzip
+
+	# Route LangGraph / agent server API, SSE streams, and /files/* to backend
+	handle_path /agent/* {
+		reverse_proxy backend:8000 {
+			flush_interval -1
+		}
+	}
+
+	# Route everything else to Next.js frontend
+	handle {
+		reverse_proxy frontend:3000
+	}
+}

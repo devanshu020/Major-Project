@@ -222,7 +222,7 @@ export function TopBar({
         <Button
           variant="primary"
           onClick={onNewThread}
-          disabled={!threadId}
+          disabled={!threadId && messages.length === 0}
           className="ml-1 h-[38px] gap-1.5 rounded-[10px] px-3.5"
         >
           <Plus className="size-4" />

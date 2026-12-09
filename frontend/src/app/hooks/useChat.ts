@@ -12,10 +12,23 @@ import {
   getAgentFileSources,
   resolveStoreLocation,
   writeAgentFile,
+  deleteStoreFile,
+  deleteStateFileKey,
   type AgentFile,
 } from "@/app/lib/agentFiles";
 import { deleteAgentFile } from "@/app/lib/uploadFiles";
 import { getConfig } from "@/lib/config";
+import {
+  extractThreadFilePaths,
+  filterFilesForThread,
+  getThreadStoredFiles,
+  addThreadStoredFiles,
+  removeThreadStoredFile,
+  getPendingNewThreadFiles,
+  addPendingNewThreadFiles,
+  removePendingNewThreadFile,
+  clearPendingNewThreadFiles,
+} from "@/app/utils/threadFiles";
 
 function stateFileSignature(value: unknown): string {
   if (typeof value === "string") return `s:${value.length}:${value.slice(0, 64)}`;
@@ -67,6 +80,18 @@ export function useChat({
     onCreated: () => onHistoryRevalidate?.(),
     onCompleted: () => onHistoryRevalidate?.(),
   });
+
+  const prevThreadIdRef = useRef<string | null>(threadId);
+  useEffect(() => {
+    if (!prevThreadIdRef.current && threadId) {
+      const pending = getPendingNewThreadFiles();
+      if (pending.length > 0) {
+        addThreadStoredFiles(threadId, pending);
+        clearPendingNewThreadFiles();
+      }
+    }
+    prevThreadIdRef.current = threadId;
+  }, [threadId]);
 
   // Build the `config` arg for every `stream.submit`. Merges:
   //   - assistant-level config (from the LangGraph API)
@@ -165,20 +190,54 @@ export function useChat({
         if (am !== bm) return bm - am;
         return a.path.localeCompare(b.path);
       });
-      setExtendedFiles(stamped);
+
+      // Filter files to only those that belong to the active thread
+      const threadPaths = new Set<string>();
+      if (threadId) {
+        for (const p of getThreadStoredFiles(threadId)) {
+          threadPaths.add(p);
+        }
+        for (const p of extractThreadFilePaths(stream.messages)) {
+          threadPaths.add(p);
+        }
+        if (Array.isArray(stream.values?.messages)) {
+          for (const p of extractThreadFilePaths(stream.values.messages)) {
+            threadPaths.add(p);
+          }
+        }
+      } else {
+        for (const p of getPendingNewThreadFiles()) {
+          threadPaths.add(p);
+        }
+      }
+
+      const threadFiles = filterFilesForThread(stamped, threadPaths);
+      setExtendedFiles(threadFiles);
     } catch (e) {
       console.warn("fetchAgentFiles failed", e);
     }
     // Flip on failure too: the Files panel then shows the same (empty) picture,
     // so the first-run guidance stays consistent with it.
     if (graphId) setFilesReady(true);
-  }, [client, graphId, stateFilesSig]);
+  }, [client, graphId, stateFilesSig, threadId, stream.messages, stream.values?.messages]);
 
   useEffect(() => {
-    refreshFiles().catch(() => {});
-    // Refetch on stream completion (isLoading transitions to false) so
-    // store/disk writes from the latest run show up.
-  }, [refreshFiles, stream.isLoading]);
+    refreshFiles().catch(() => { });
+    // Refetch on stream completion (isLoading transitions to false), thread switch,
+    // or when new messages arrive.
+  }, [refreshFiles, stream.isLoading, threadId, stream.messages.length]);
+
+  const trackUploadedFiles = useCallback(
+    (paths: string[]) => {
+      if (threadId) {
+        addThreadStoredFiles(threadId, paths);
+      } else {
+        addPendingNewThreadFiles(paths);
+      }
+      void refreshFiles();
+    },
+    [threadId, refreshFiles]
+  );
 
   const filesMap = useMemo(() => {
     // extendedFiles is already DESC-sorted by modifiedAt; preserving insertion
@@ -194,6 +253,12 @@ export function useChat({
       // Diff against current to find which paths changed; route each by source.
       const current = extendedFilesRef.current;
       const currentMap = new Map(current.map((f) => [f.path, f]));
+
+      if (threadId) {
+        addThreadStoredFiles(threadId, Object.keys(files));
+      } else {
+        addPendingNewThreadFiles(Object.keys(files));
+      }
 
       // No external sources configured: preserve original full-state-update behavior.
       if (!hasExternalSources) {
@@ -282,17 +347,45 @@ export function useChat({
     [client, threadId, graphId, hasExternalSources, stream.values.files]
   );
 
+  const deleteSingleFile = useCallback(
+    async (file: AgentFile) => {
+      switch (file.source) {
+        case "artifact":
+          await deleteAgentFile(file.sourceKey);
+          break;
+        case "store":
+          await deleteStoreFile({ client, graphId, sourceKey: file.sourceKey });
+          break;
+        case "state": {
+          const currentStateFiles = (stream.values.files ?? {}) as Record<string, unknown>;
+          await deleteStateFileKey({
+            client,
+            threadId,
+            currentStateFiles,
+            keyToDelete: file.sourceKey,
+          });
+          break;
+        }
+        default:
+          throw new Error(`Unknown file source: ${(file as AgentFile).source}`);
+      }
+    },
+    [client, graphId, threadId, stream.values.files]
+  );
+
   const removeFile = useCallback(
     async (virtualPath: string) => {
       const file = extendedFilesRef.current.find((f) => f.path === virtualPath);
       if (!file) throw new Error(`File not found: ${virtualPath}`);
-      if (file.source !== "artifact") {
-        throw new Error("Only artifact files can be deleted from the UI");
+      await deleteSingleFile(file);
+      if (threadId) {
+        removeThreadStoredFile(threadId, virtualPath);
+      } else {
+        removePendingNewThreadFile(virtualPath);
       }
-      await deleteAgentFile(file.sourceKey);
       await refreshFiles();
     },
-    [refreshFiles]
+    [deleteSingleFile, refreshFiles, threadId]
   );
 
   const removeFiles = useCallback(
@@ -303,10 +396,12 @@ export function useChat({
         virtualPaths.map(async (vp) => {
           const file = extendedFilesRef.current.find((f) => f.path === vp);
           if (!file) throw new Error(`File not found: ${vp}`);
-          if (file.source !== "artifact") {
-            throw new Error("Only artifact files can be deleted from the UI");
+          await deleteSingleFile(file);
+          if (threadId) {
+            removeThreadStoredFile(threadId, vp);
+          } else {
+            removePendingNewThreadFile(vp);
           }
-          await deleteAgentFile(file.sourceKey);
           return vp;
         })
       );
@@ -324,7 +419,7 @@ export function useChat({
       await refreshFiles();
       return { deleted, errors };
     },
-    [refreshFiles]
+    [deleteSingleFile, refreshFiles, threadId]
   );
 
   // Composer input state, lifted out of ChatInterface so any surface (paperclip,
@@ -367,6 +462,7 @@ export function useChat({
     email: stream.values.email,
     setFiles,
     refreshFiles,
+    trackUploadedFiles,
     filesReady,
     removeFile,
     removeFiles,
@@ -377,6 +473,7 @@ export function useChat({
     messages: stream.messages,
     isLoading: stream.isLoading,
     isThreadLoading: stream.isThreadLoading,
+    error: stream.error,
     interrupt: stream.interrupt,
     // Root-store interrupts (root-namespace live + ALL active on hydration).
     // Live subagent interrupts never reach this list — useInterruptApprovals

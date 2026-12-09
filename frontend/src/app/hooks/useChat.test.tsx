@@ -9,12 +9,15 @@ import {
   getAgentFileSources,
   resolveStoreLocation,
   writeAgentFile,
+  deleteStoreFile,
+  deleteStateFileKey,
   type AgentFile,
 } from "@/app/lib/agentFiles";
 import { deleteAgentFile } from "@/app/lib/uploadFiles";
 import { getConfig, type StandaloneConfig } from "@/lib/config";
 import type { AgentFileSources } from "@/app/config/agentFiles";
 import { useChat } from "@/app/hooks/useChat";
+import { addThreadStoredFiles } from "@/app/utils/threadFiles";
 
 vi.mock("@langchain/react", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -27,6 +30,8 @@ vi.mock("@/app/lib/agentFiles", () => ({
   getAgentFileSources: vi.fn(),
   resolveStoreLocation: vi.fn(),
   writeAgentFile: vi.fn(),
+  deleteStoreFile: vi.fn(),
+  deleteStateFileKey: vi.fn(),
 }));
 vi.mock("@/app/lib/uploadFiles", () => ({ deleteAgentFile: vi.fn() }));
 vi.mock("@/lib/config", () => ({ getConfig: vi.fn() }));
@@ -38,6 +43,8 @@ const fetchAgentFilesMock = vi.mocked(fetchAgentFiles);
 const getAgentFileSourcesMock = vi.mocked(getAgentFileSources);
 const resolveStoreLocationMock = vi.mocked(resolveStoreLocation);
 const writeAgentFileMock = vi.mocked(writeAgentFile);
+const deleteStoreFileMock = vi.mocked(deleteStoreFile);
+const deleteStateFileKeyMock = vi.mocked(deleteStateFileKey);
 const deleteAgentFileMock = vi.mocked(deleteAgentFile);
 const getConfigMock = vi.mocked(getConfig);
 
@@ -115,6 +122,13 @@ async function setup(
   writeAgentFileMock.mockResolvedValue(undefined);
   deleteAgentFileMock.mockResolvedValue(undefined);
 
+  if (threadId && agentFiles.length > 0) {
+    addThreadStoredFiles(
+      threadId,
+      agentFiles.map((f) => f.path)
+    );
+  }
+
   const onHistoryRevalidate = vi.fn();
   const utils = renderHook(() => useChat({ activeAssistant, onHistoryRevalidate }));
   // Flush the mount-time refreshFiles() chain so extendedFiles settles inside act.
@@ -126,6 +140,7 @@ const lastStreamArgs = () => useStreamMock.mock.calls.at(-1)?.[0] as any;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.localStorage?.clear();
 });
 
 describe("useStream wiring", () => {
@@ -404,7 +419,7 @@ describe("setFiles", () => {
 });
 
 describe("removeFiles", () => {
-  it("aggregates a mixed batch: deletes artifact files, errors for state and unknown paths", async () => {
+  it("aggregates a mixed batch: deletes artifact and state files, errors for unknown paths", async () => {
     const pdfArtifactFile: AgentFile = {
       path: "/upload/cv.pdf",
       content: "pdf",
@@ -425,14 +440,12 @@ describe("removeFiles", () => {
     });
 
     expect(outcome).toEqual({
-      deleted: ["/upload/cv.pdf"],
-      errors: [
-        { path: "/notes.md", reason: "Only artifact files can be deleted from the UI" },
-        { path: "/ghost.md", reason: "File not found: /ghost.md" },
-      ],
+      deleted: ["/upload/cv.pdf", "/notes.md"],
+      errors: [{ path: "/ghost.md", reason: "File not found: /ghost.md" }],
     });
     expect(deleteAgentFileMock).toHaveBeenCalledTimes(1);
     expect(deleteAgentFileMock).toHaveBeenCalledWith("/upload/cv.pdf");
+    expect(deleteStateFileKeyMock).toHaveBeenCalledTimes(1);
     // Refreshes the file list after the batch.
     expect(fetchAgentFilesMock).toHaveBeenCalledTimes(1);
   });
@@ -472,5 +485,47 @@ describe("appendUploadNote", () => {
 
     expect(result.current.input).toBe("");
     expect(result.current.focusComposerNonce).toBe(0);
+  });
+});
+
+describe("thread-scoped files", () => {
+  it("keeps files empty on a new thread (threadId: null) even if global agent files exist", async () => {
+    const { result } = await setup({
+      threadId: null,
+      sources: careerSources,
+      agentFiles: [artifactFile],
+    });
+
+    await waitFor(() => expect(result.current.files).toEqual({}));
+  });
+
+  it("shows files associated with the active thread", async () => {
+    const threadStream = makeStream({
+      messages: [{ type: "human", content: "Uploaded: cv.md" }],
+    });
+    const { result } = await setup({
+      threadId: "thread-active",
+      sources: careerSources,
+      agentFiles: [artifactFile],
+      stream: threadStream,
+    });
+
+    await waitFor(() => expect(result.current.files["/upload/cv.md"]).toBe("old artifact content"));
+  });
+
+  it("shows newly uploaded files via trackUploadedFiles on a new thread", async () => {
+    const { result } = await setup({
+      threadId: null,
+      sources: careerSources,
+      agentFiles: [artifactFile],
+    });
+
+    await waitFor(() => expect(result.current.files).toEqual({}));
+
+    await act(async () => {
+      result.current.trackUploadedFiles(["/upload/cv.md"]);
+    });
+
+    await waitFor(() => expect(result.current.files["/upload/cv.md"]).toBe("old artifact content"));
   });
 });

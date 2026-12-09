@@ -10,6 +10,7 @@ from backend.agents.career_agent.middleware import (
     ModelOverrideMiddleware,
     UtcDatetimeMiddleware,
 )
+# pyrefly: ignore[missing-import]
 from backend.agents.career_agent.object_backend import ObjectStoreBackend
 from backend.agents.career_agent.sandbox_backend import make_default_shell_backend
 from backend.agents.career_agent.scope import kv_namespace
@@ -39,7 +40,7 @@ from langgraph.store.base import BaseStore
 # subagent usage guidance plus the subagent list in the `task` TOOL description
 # ({available_agents}); CAREER_AGENT.md adds the per-stage task-input templates.
 
-_MODEL = "openai:gpt-5.6-terra"
+_MODEL = "google_genai:gemini-2.5-flash"
 
 _backend = CompositeBackend(
     # Shell/default route, picked by SANDBOX_PROVIDER at graph build time:
